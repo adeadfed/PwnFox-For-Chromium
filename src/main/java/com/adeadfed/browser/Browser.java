@@ -59,7 +59,11 @@ public class Browser {
     }
 
     public Process start() throws Exception {
-        ProcessBuilder processBuilder = new ProcessBuilder(getArgs());
+        ProcessBuilder processBuilder = new ProcessBuilder(getArgs())
+        .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+        .redirectError(ProcessBuilder.Redirect.DISCARD);
+        // ensures buffers are not filled up and browser does not freeze
+        
         Process process = processBuilder.start();
         // ensure browser is closed when burp is exited
         Runtime.getRuntime().addShutdownHook(new Thread(process::destroy));
