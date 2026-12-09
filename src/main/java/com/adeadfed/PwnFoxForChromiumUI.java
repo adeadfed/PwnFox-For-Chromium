@@ -19,6 +19,7 @@ import java.awt.*;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
 import java.util.Locale;
+import java.util.function.Consumer;
 
 public class PwnFoxForChromiumUI {
     private JPanel ui;
@@ -49,21 +50,33 @@ public class PwnFoxForChromiumUI {
         this.pwnChromiumExtension = extension;
     }
 
+    // parent for the dialogs, keeps them on the same screen and above the Burp window
+    private Frame suiteFrame() {
+        return pwnChromiumExtension.montoyaApi.userInterface().swingUtils().suiteFrame();
+    }
+
+    private void verifyAsync(JTextField uiPath, Consumer<Boolean> onResult) {
+        ((TextFieldVerifier) uiPath.getInputVerifier()).verifyAsync(uiPath, onResult);
+    }
+
     private void setupRenameHelpLabel() {
         String modifierKey = OsType.isMacOS() ? "⌘" : "Ctrl";
         helpLabel.setText(modifierKey + " + Click to edit button names");
     }
 
-    private void setupUiPathField(Preference preference, JButton button, JTextField uiPath, InputVerifier uiPathInputVerifier, int pathMode) {
+    private void setupUiPathField(Preference preference, JButton button, JTextField uiPath, TextFieldVerifier uiPathInputVerifier, int pathMode) {
         String savedPath = pwnChromiumExtension.pwnChromiumPreferences.get(preference);
         if (savedPath != null) {
             uiPath.setText(savedPath);
         }
         
         Runnable saveTextFieldCallback = () -> {
-            if (uiPathInputVerifier.verify(uiPath)) {
-                pwnChromiumExtension.pwnChromiumPreferences.set(preference, uiPath.getText());
-            }
+            String path = uiPath.getText();
+            uiPathInputVerifier.verifyAsync(uiPath, valid -> {
+                if (valid) {
+                    pwnChromiumExtension.pwnChromiumPreferences.set(preference, path);
+                }
+            });
         };
 
         uiPath.setInputVerifier(uiPathInputVerifier);
@@ -86,7 +99,7 @@ public class PwnFoxForChromiumUI {
                     pwnChromiumExtension.pwnChromiumPreferences.setProfileName(b.getName(), defaultColorValue); 
                 }
             } catch (Exception e) {
-                JOptionPane.showMessageDialog(null, "An error resetting profile names occured. Check the extension logs");
+                JOptionPane.showMessageDialog(suiteFrame(), "An error resetting profile names occured. Check the extension logs");
                 pwnChromiumExtension.montoyaApi.logging().logToError(e);
             }
         };
@@ -95,20 +108,36 @@ public class PwnFoxForChromiumUI {
 
     private void setupLocateBurpBrowserButton() {
         Runnable locateBurpBrowserCallback = () -> {
-            try {
-                String path = pwnChromiumExtension.pwnChromiumPreferences.browserPath.getDefault();
-                if (path == null) {
-                    throw new Exception("Failed to locate BurpBrowser automatically.");
+            locateBurpBrowserButton.setEnabled(false);
+
+            // the lookup walks the file system, keep it off the EDT
+            new SwingWorker<String, Void>() {
+                @Override
+                protected String doInBackground() throws Exception {
+                    String path = pwnChromiumExtension.pwnChromiumPreferences.browserPath.getDefault();
+                    if (path == null) {
+                        throw new Exception("Failed to locate BurpBrowser automatically.");
+                    }
+                    return path;
                 }
-                pwnChromiumExtension.pwnChromiumPreferences.set(
-                    pwnChromiumExtension.pwnChromiumPreferences.browserPath,
-                    path
-                );
-                pwnChromeExePath.setText(path);
-            } catch (Exception e) {
-                JOptionPane.showMessageDialog(null, "An error locating BurpBrowser occured. Check the extension logs");
-                pwnChromiumExtension.montoyaApi.logging().logToError(e);
-            }
+
+                @Override
+                protected void done() {
+                    locateBurpBrowserButton.setEnabled(true);
+                    try {
+                        String path = get();
+                        pwnChromiumExtension.pwnChromiumPreferences.set(
+                            pwnChromiumExtension.pwnChromiumPreferences.browserPath,
+                            path
+                        );
+                        pwnChromeExePath.setText(path);
+                        verifyAsync(pwnChromeExePath, null);
+                    } catch (Exception e) {
+                        JOptionPane.showMessageDialog(suiteFrame(), "An error locating BurpBrowser occured. Check the extension logs");
+                        pwnChromiumExtension.montoyaApi.logging().logToError(e);
+                    }
+                }
+            }.execute();
         };
         locateBurpBrowserButton.addActionListener(e -> locateBurpBrowserCallback.run());
     }
@@ -137,15 +166,17 @@ public class PwnFoxForChromiumUI {
     private void uiChoosePath(Preference preference, JTextField uiPath, int pathMode) {
         JFileChooser fileChooser = new JFileChooser();
         fileChooser.setFileSelectionMode(pathMode);
-        int result = fileChooser.showOpenDialog(null);
+        int result = fileChooser.showOpenDialog(suiteFrame());
         if (result == JFileChooser.APPROVE_OPTION) {
             String path = fileChooser.getSelectedFile().getAbsolutePath();
             uiPath.setText(path);
-            if (uiPath.getInputVerifier().verify(uiPath)) {
-                pwnChromiumExtension.pwnChromiumPreferences.set(preference, path);
-            }
+            verifyAsync(uiPath, valid -> {
+                if (valid) {
+                    pwnChromiumExtension.pwnChromiumPreferences.set(preference, path);
+                }
+            });
         } else {
-            JOptionPane.showMessageDialog(null, "Nothing selected!");
+            JOptionPane.showMessageDialog(suiteFrame(), "Nothing selected!");
         }
     }
 
@@ -173,20 +204,22 @@ public class PwnFoxForChromiumUI {
             editor.startEdit();
 
         } catch (Exception e) {
-            JOptionPane.showMessageDialog(null, "An error editing the profile name has occurred. Check the extension logs");
+            JOptionPane.showMessageDialog(suiteFrame(), "An error editing the profile name has occurred. Check the extension logs");
             pwnChromiumExtension.montoyaApi.logging().logToError(e);
         }
     }
 
     private void uiStartDetachedPwnChromium(JButton button) {
-        if (areSettingsValid()) {
+        String chromiumExePath = pwnChromeExePath.getText();
+        String chromiumProfilesPath = pwnChromeProfilesPath.getText();
+
+        // both paths are validated in the background, the browser is launched once they pass
+        verifySettingsAsync(() -> {
             pwnChromiumExtension.montoyaApi.logging().logToOutput("Launching PwnChromium...");
 
             String profileColor = button.getName();
             String profileName = pwnChromiumExtension.pwnChromiumPreferences.getProfileName(profileColor);
 
-            String chromiumExePath = pwnChromeExePath.getText();
-            String chromiumProfilesPath = pwnChromeProfilesPath.getText();
             Browser browser = new Browser(
                 chromiumExePath, 
                 chromiumProfilesPath,
@@ -199,15 +232,23 @@ public class PwnFoxForChromiumUI {
                     String.format("PwnChromium %s started with PID: %d", profileColor, process.pid())
                 );
             } catch (Exception e) {
-                JOptionPane.showMessageDialog(null, "An error launching PwnChromium has occurred. Check the extension logs");
+                JOptionPane.showMessageDialog(suiteFrame(), "An error launching PwnChromium has occurred. Check the extension logs");
                 pwnChromiumExtension.montoyaApi.logging().logToError(e);
             }
-        }
+        });
     }
 
-    private boolean areSettingsValid() {
-        return pwnChromeExePath.getInputVerifier().verify(pwnChromeExePath) &&
-                pwnChromeProfilesPath.getInputVerifier().verify(pwnChromeProfilesPath);
+    private void verifySettingsAsync(Runnable onValid) {
+        verifyAsync(pwnChromeExePath, exeValid -> {
+            if (!exeValid) {
+                return;
+            }
+            verifyAsync(pwnChromeProfilesPath, profilesValid -> {
+                if (profilesValid) {
+                    onValid.run();
+                }
+            });
+        });
     }
 
     public PwnFoxForChromiumUI(PwnFoxForChromium pwnChromiumExtension) {
