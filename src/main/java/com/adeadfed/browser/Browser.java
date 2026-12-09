@@ -4,11 +4,18 @@ import java.io.IOException;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Paths;
 import java.util.Arrays;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 
 import com.adeadfed.common.ProfileColors;
 import com.adeadfed.browser_extensions.BrowserExtensionsLoader;
 
 public class Browser {
+    // browsers started by the extension that are still running
+    private static final Set<Process> ACTIVE_PROCESSES = ConcurrentHashMap.newKeySet();
+    private static final long GRACEFUL_STOP_TIMEOUT_MS = 3000;
+
     private String exePath;
     private String profilesPath;
     private String profileColor;
@@ -61,9 +68,34 @@ public class Browser {
     public Process start() throws Exception {
         ProcessBuilder processBuilder = new ProcessBuilder(getArgs());
         Process process = processBuilder.start();
-        // ensure browser is closed when burp is exited
-        Runtime.getRuntime().addShutdownHook(new Thread(process::destroy));
+        // tracked so that stopAll() can close the browser on extension unload / burp exit
+        ACTIVE_PROCESSES.add(process);
+        process.onExit().thenRun(() -> ACTIVE_PROCESSES.remove(process));
         return process;
+    }
+
+    // Terminates every browser started by the extension. Asks them to exit first, so
+    // Chromium can flush the profile data, and kills whatever is still alive afterwards.
+    public static void stopAll() {
+        Process[] processes = ACTIVE_PROCESSES.toArray(new Process[0]);
+        ACTIVE_PROCESSES.clear();
+
+        for (Process process : processes) {
+            process.destroy();
+        }
+
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(GRACEFUL_STOP_TIMEOUT_MS);
+        for (Process process : processes) {
+            try {
+                process.waitFor(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                deadline = System.nanoTime();
+            }
+            if (process.isAlive()) {
+                process.destroyForcibly();
+            }
+        }
     }
 
     private String[] getArgs() throws Exception {
