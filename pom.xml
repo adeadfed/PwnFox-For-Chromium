@@ -6,7 +6,7 @@
 
     <groupId>com.adeadfed</groupId>
     <artifactId>PwnFox-For-Chromium</artifactId>
-    <version>1.4.0</version>
+    <version>1.4.2</version>
 
     <properties>
         <maven.compiler.release>21</maven.compiler.release>
